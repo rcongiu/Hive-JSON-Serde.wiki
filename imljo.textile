@@ -1,0 +1,46 @@
+<pre><code>
+
+select 
+    iml.salaried_customer		
+	,iml.customer_bsc		
+	,iml.profession	
+	,iml.customer_full_name_en		
+	,iml.customer_full_name_ar		
+	,iml.relationship_date		
+	,iml.customer_type		
+	,iml.nationality		
+	,iml.place_of_birth			
+	,iml.residency		
+	,iml.employer_name		
+	,iml.company_code		
+	,iml.blacklist		
+	,iml.age		
+	,iml.customer_program		
+	,iml.average_salary		
+	,iml.final_average_salary	
+    ,og.salary_one_og ,og.salary_two_og ,og.salary_three_og ,og.salary_four_og ,og.salary_five_og ,og.salary_six_og 
+	,iml.salary_one		
+	,iml.salary_two		
+	,iml.salary_three		
+	,iml.salary_four		
+	,iml.salary_five		
+	,iml.salary_six		
+	,iml.emi		
+	,iml.bnpl_cc_limit		
+	,iml.dbr		
+	,iml.minimum_limit		
+	,iml.maximum_limit		
+	,iml.digital_product		
+	,iml.acc_branch		
+	,iml.acc_basic		
+	,iml.acc_suffix		
+	,iml.acc_currency		
+	,iml.ssc_eligibility		
+	,iml.load_country			  
+  ,iml.load_date  
+ from 
+    misc_reporting.iml_jo iml
+ left join misc_reporting.iml_jo_salaries og on og.customer_bsc=iml.customer_bsc
+
+
+</code></pre>
