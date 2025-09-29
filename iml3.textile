@@ -1,0 +1,412 @@
+<pre><code>
+insert overwrite table misc_reporting.iml_jo_loan_details
+select 
+dap.load_country as LOAN_COUNTRY,
+substr(trim(account_no),1,4) as LOAN_BRANCH,
+substr(trim(account_no),5,6) as LOAN_BSC,
+customer_bsc as NEPF_ACCNT_BSC_NO,
+substr(trim(account_no),11,3) as LOAN_SFX,
+dap.product_description as LOAN_TYPE,
+deal_amount as LOAN_AMOUNT,
+outstanding_balance as LOAN_REMINING_BALANCE,
+tenure as LOAN_TENURE,
+interest_rate as LOAN_INTEREST_RATE,
+'N/A' LOAN_NEXT_SETTELMENT_DATE,
+'N/A' LOAN_ACCRUED_INTEREST,
+deal_currency as LOAN_CCY,
+settlement_paid_amount as LOAN_SETTLED_AMOUNT,
+'N/A' LOAN_TOTAL_INTEREST_AMOUNT,
+due_interest_amount as LOAN_REMINING_INTEREST_AMOUNT,
+'N/A' LOAN_ELIGIBILITY_FLAG,
+cast(agreement_reference_id as int) as LOAN_AGREEMENT_ID,
+dap.agreement_no as LOAN_AGREEMENT_NUMBER,
+'N/A' LOAN_INTEREST_BRANCH,	
+'N/A' LOAN_INTEREST_BSC,
+'N/A' LOAN_INTEREST_SFX,
+dap.product_code as LOAN_PRODUCT_CODE,
+dap.product_description as LOAN_PRODUCT_DESCRIPTION,
+cast(dap.scheme_id as int) as LOAN_SCHEME_ID,
+dap.scheme_description as LOAN_SCHEME_DESCRIPTION,
+first_installment_date as LOAN_FIRST_INSTALLMENT_DATE,
+deal_maturity_date as LOAN_LAST_INSTALLMENT_DATE,
+FL.emi as LOAN_INSTALLMENT_AMONUT,
+dap.number_of_installment as LOAN_INSTALLMENT_NUMBER,
+'N/A' LOAN_TOTAL_CHARGES_STAMPS,
+interest_rate as LOAN_EFFECTIVE_APR,
+deal_amount as LOAN_NET_AMOUNT,
+dap.load_country as load_country,
+date_add(current_timestamp(),-1)LOAD_DATE,
+FL.emi as INSTALLMENT_AMOUNT
+
+ from pre_process_udm.deals_assets_pre dap
+
+inner join raw_data_vault.FINNONE_LOAN_DETAIL FL on cast(agreement_reference_id as int) = AGREEMENT_ID and fl.LOAD_COUNTRY = 'JO'
+
+where dap.load_country = 'JO' and trim(upper(deal_data_source)) = 'FINNONE'
+and trim(upper(deal_product)) in  ('PERSONAL LOANS','CAR LOANS','HOUSING LOANS'--,'CASH TO CASH' /* Cash to cash loans are ignored as part of DATA-2375 */
+) and outstanding_balance <> 0
+and cast(dap.scheme_ID as int) <> 150 
+</code></pre>
+
+<pre><code>
+
+with cards as (
+with cards_blc as (
+with cards_bl as (
+with pre as (
+with prep as (
+select
+	distinct customer_bsc,
+	load_country_code,
+	load_date,
+	no_of_delays_delq,
+case when card_blocking_code in ('B','O','U','C','M','N','Q') then 1 else 0 end as is_dlq
+from 
+	udm.card_details
+where 
+	load_country_code='JO'
+and load_date > substr(cast(date_trunc('day',months_sub(date_trunc('month',current_timestamp()),6)) as string),1,10) 
+and card_design not in ('21','42')
+order by load_date)
+select 
+customer_bsc,
+load_country_code,
+month(load_date) as mnths,
+case when sum(is_dlq)>=1 then 1 else 0 end as numofdlq
+from prep
+group by 
+	customer_bsc,
+	load_country_code,
+	month(load_date))
+select customer_bsc,load_country_code,sum(numofdlq) as snumofdql from pre group by customer_bsc,load_country_code)
+select customer_bsc,load_country_code from cards_bl where snumofdql>=1),
+
+cards_exc as (
+select 
+	distinct customer_bsc,
+	load_country_code
+from 
+	pre_process_udm.card_details cd
+where
+	cd.load_country_code='JO'
+and (cd.no_of_delays_delq > 0 )
+and cd.card_design not in ('21','42')
+)
+
+select customer_bsc,load_country_code from cards_exc 
+union
+select customer_bsc,load_country_code from cards_blc),
+
+loans as (
+with delq_loans_yesterday as (
+select 
+	distinct customer_bsc,
+	load_country 
+from 
+	pre_process_udm.deals_assets_pre 
+where 
+	load_country='JO' 
+and number_of_deliquency_days > 0
+and deal_product in ('Personal Loans','Housing Loans','Car Loans') ),
+
+delq_loans_history as (
+with ffinal_loans as (
+with final_loans as (
+with prep as (
+select 
+	customer_bsc,
+	load_country,
+	account_no,
+	number_of_deliquency_days,
+case when number_of_deliquency_days>=30 then 1 else 0 end as is_dlq,load_date 
+from 
+	udm.deals_assets 
+where 
+	load_country='JO'
+and load_date > date_trunc('day',months_sub(date_trunc('month',current_timestamp()),6))
+and deal_product in ('Personal Loans','Housing Loans','Car Loans')
+and account_coa_item like ('14%')
+and outstanding_balance != 0
+)
+select 
+	customer_bsc,
+	load_country,
+	month(load_date) as mnths,
+	case when sum(is_dlq)>=1 then 1 else 0 end as numofdlq
+from prep
+group by 
+	customer_bsc,
+	load_country,
+	month(load_date))
+select 
+	customer_bsc,
+	load_country,
+	sum(numofdlq) as snumofdlq 
+from 
+	final_loans 
+group by 
+	customer_bsc,
+	load_country
+) select customer_bsc,load_country from ffinal_loans where snumofdlq>1
+),
+
+--- dlq history added 19th 08 2024
+
+dlq_hist as
+(WITH finalagg AS
+  (WITH cte AS
+     (SELECT customer_bsc,
+             year(load_date) AS dlq_year,
+             month(load_date) AS dlq_month,
+             day(load_date) AS dlq_day,
+             CASE
+                 WHEN no_of_delays_delq < 0 THEN 0
+                 WHEN no_of_delays_delq IS NULL THEN 0
+                 ELSE no_of_delays_delq
+             END AS no_of_delays_delq,
+             CASE
+                 WHEN no_of_delays_delq >= 31 THEN 1
+                 ELSE 0
+             END AS above30dpd ,load_country_code
+      FROM udm.card_details
+      WHERE load_country_code = 'JO'
+        AND load_date >= to_date(adddate(last_day(add_months(to_date(now()),-7)),1))
+        AND load_date <= to_date(last_day(add_months(to_date(now()),-1)))
+                                                    ) SELECT customer_bsc,
+                                                    dlq_year,
+                                                    dlq_month,
+                                                    max(no_of_delays_delq) max_dlq_for_month,
+                                                    above30dpd,load_country_code
+   FROM cte
+   WHERE above30dpd >= 1
+   GROUP BY customer_bsc,
+            dlq_year,
+            dlq_month,
+            above30dpd,load_country_code)
+SELECT customer_bsc,load_country_code,
+       sum(above30dpd) AS total_above30dpd
+FROM finalagg
+GROUP BY customer_bsc,load_country_code
+HAVING sum(above30dpd) > 1 )
+
+
+select customer_bsc,load_country from delq_loans_yesterday
+union
+select customer_bsc,load_country from delq_loans_history
+union
+select customer_bsc,load_country_code from dlq_hist
+)
+
+insert overwrite table misc_reporting.iml_jo_dlq
+/* Modifying as on 19th May 2024 
+select distinct customer_bsc,load_country_code,  date_add(current_timestamp(),-1) as load_date from cards
+UNION
+select distinct customer_bsc,load_country,date_add(current_timestamp(),-1)  as load_date from loans */
+
+select customer_bsc,load_country_code,load_date from (
+select distinct customer_bsc,load_country_code from cards
+UNION
+select distinct customer_bsc,load_country from loans)a
+,(select date_add(current_timestamp(),-1) as load_date )b where 1=1
+;
+
+/*create  external table misc_reporting.iml_jo_dlq (customer_bsc string,load_country string, load_date timestamp) stored as parquet*/
+
+
+</code></pre>
+
+<pre><code>
+insert overwrite table misc_reporting.reflect_emi
+select 
+  m.agreement_id as AGREEMENT_ID,
+  m.installment_no as INSTALLMENT_NO,
+  m.due_date as DUE_DATE,
+  m.installment_amount as INSTALLMENT_AMOUNT,
+  m.principal_component as PRINCIPAL_COMPONENT,
+  m.interest_component as INTEREST_COMPONENT,
+  cast(m.penalty_amount as double) as PENALTY_AMOUNT,
+  cast(m.received_amount as double) as RECEIVED_AMOUNT,
+  cast(m.principal_paid as double) as PRINCIPAL_PAID,
+  cast(m.interest_paid as double) as INTEREST_PAID,
+  cast(m.od_amt_paid as double)as OD_AMT_PAID,
+  m.matured_installment as MATURED_INSTALLMENT,
+  cast(m.effective_rate as double) as EFFECTIVE_RATE,
+  cast(m.opening_principal as double) as OPENING_PRINCIPAL,
+  cast(m.closing_principal as double) as CLOSING_PRINCIPAL,
+  m.days as DAYS,
+  m.bulk_installment as BULK_INSTALLMENT,
+  cast(m.lpi_amount as double) as LPI_AMOUNT,
+  cast(m.lpi_paid as double) as LPI_PAID,
+    m.load_country as LOAD_COUNTRY,
+  m.load_date as LOAD_DATE
+from 
+  raw_data_vault.finnone_repaysch m
+inner join raw_data_vault.finnone_loan_detail a on a.agreement_id=m.agreement_id
+where 
+ a.scheme_id=150;
+/*
+create external table misc_reporting.reflect_emi (
+
+   AGREEMENT_ID int,
+   INSTALLMENT_NO int ,
+   DUE_DATE timestamp,
+   INSTALLMENT_AMOUNT double,
+   PRINCIPAL_COMPONENT double,
+   INTEREST_COMPONENT double,
+   PENALTY_AMOUNT double,
+   RECEIVED_AMOUNT double,
+   PRINCIPAL_PAID double,
+   INTEREST_PAID double,
+   OD_AMT_PAID double,
+   MATURED_INSTALLMENT string,
+   EFFECTIVE_RATE double,
+   OPENING_PRINCIPAL double,
+   CLOSING_PRINCIPAL double,
+   DAYS double,
+   BULK_INSTALLMENT string,
+   LPI_AMOUNT double,
+   LPI_PAID double,
+    LOAD_COUNTRY string,
+   LOAD_DATE timestamp
+)stored as parquet
+ */
+
+</code></pre>
+
+<pre><code>
+insert overwrite table misc_reporting.reflect_loan_details 
+with loans as (
+SELECT 
+  substr(c.loan_acc,1,4) as LOAN_BRANCH,
+  substr(c.loan_acc,5,6) as LOAN_BSC,
+  'N/A' as NEPF_ACCNT_BSC_NO,
+  substr(c.loan_acc,11,3) as LOAN_SFX,
+  l.product as LOAN_TYPE,
+  l.loan_amount as LOAN_AMOUNT, 
+  round(sum(CASE WHEN r.matured_installment='N' THEN r.principal_component-r.principal_paid ELSE 0 end) over (PARTITION BY r.agreement_id),2)  as LOAN_REMAINING_BALANCE,
+  l.tenure as LOAN_TENURE,
+  l.effective_interest_rate as LOAN_INETEREST_RATE,
+  CASE WHEN r.matured_installment='N' THEN substr(cast(min(r.due_date) over(PARTITION BY r.agreement_id,r.matured_installment) as string),1,10) else NULL end as LOAN_NEXT_SETTLEMENT_DATE, -- Added as part of change as on 04/06/2024 BT Neo-23017
+  'N/A' as LOAN_ACCURED_INTEREST,
+  l.currnecy_id as LOAN_CCY,
+  round(sum(r.received_amount) over(PARTITION BY r.agreement_id),2) as LOAN_SETTLED_AMOUNT,
+  'N/A' as LOAN_TOTAL_INTEREST_AMOUNT,
+  round(sum(case when r.matured_installment='Y' then r.interest_component-r.interest_paid else 0 end) over(PARTITION BY r.agreement_id),2) as LOAN_REMAINING_INTEREST_AMOUNT,
+  'N/A' as  LOAN_ELIGIBILTY_FLAG,
+  c.agreement_id as LOAN_AGREEMENT_ID,
+  c.agreement_no as LOAN_AGREEMENT_NUMBER,
+  substr(c.arrear_acc,2,3) as LOAN_INTEREST_BRANCH,
+  substr(c.arrear_acc,5,6) as LOAN_INTEREST_BSC,
+  substr(c.arrear_acc,11,3) as LOAN_INTEREST_SFX,
+  l.product_code as LOAN_PRODUCT_CODE,
+  l.product_description as LOAN_PRODUCT_DESCRIPTION,
+  l.scheme_id as LOAN_SCHEME_ID,
+  l.scheme_description as LOAN_SCHEME_DESCRIPTION,
+  substr(cast(min(r.due_date) over(PARTITION BY r.agreement_id) as string),1,10) as LOAN_FIRST_INSTALLMENT_DATE,
+  substr(cast(max(r.due_date) over(PARTITION BY r.agreement_id) as string),1,10) as LOAN_LAST_INSTALLMENT_DATE,
+  l.emi as LOAN_INSTALLMENT_AMOUNT,
+  l.number_of_installment as LOAN_INSTALLMENT_NUMBER,
+  'N/A' as LOAN_TOTAL_CHARGES_STAMPS,
+  'N/A' as LOAN_EFFECTIVE_APR,
+  0 as LOAN_NET_AMOUNT,
+  c.arrear_acc as  LOAN_ARREAR_ACCOUNT,
+  l.load_country as COUNTRY,
+  l.load_date as LOAD_DATE,
+  max(r.installment_amount) over(PARTITION BY r.agreement_id) as LAST_INSTALLMENT_AMOUNT,
+  'JO' as LOAD_COUNTRY
+from 
+  raw_data_vault.finnone_loan_detail l
+inner join  raw_data_vault.finnone_cstmr_accnt_info c on l.agreement_id=c.agreement_id
+inner join  raw_data_vault.finnone_repaysch r on  r.agreement_id=c.agreement_id
+WHERE 
+ l.scheme_id=150
+and l.loan_status Not In ('C','X') -- Added as part of change as on 04/06/2024 BT Neo-23017
+) 
+select  distinct 
+     LOAN_BRANCH,
+     LOAN_BSC,
+     NEPF_ACCNT_BSC_NO,
+     LOAN_SFX,
+     LOAN_TYPE,
+     LOAN_AMOUNT, 
+     LOAN_REMAINING_BALANCE,
+     LOAN_TENURE,
+     LOAN_INETEREST_RATE,
+     LOAN_NEXT_SETTLEMENT_DATE,
+     LOAN_ACCURED_INTEREST,
+     LOAN_CCY,
+     LOAN_SETTLED_AMOUNT,
+     LOAN_TOTAL_INTEREST_AMOUNT,
+     LOAN_REMAINING_INTEREST_AMOUNT,
+     LOAN_ELIGIBILTY_FLAG,
+     LOAN_AGREEMENT_ID,
+     LOAN_AGREEMENT_NUMBER,
+     LOAN_INTEREST_BRANCH,
+     LOAN_INTEREST_BSC,
+     LOAN_INTEREST_SFX,
+     LOAN_PRODUCT_CODE,
+     LOAN_PRODUCT_DESCRIPTION,
+     LOAN_SCHEME_ID,
+     LOAN_SCHEME_DESCRIPTION,
+     LOAN_FIRST_INSTALLMENT_DATE,
+     LOAN_LAST_INSTALLMENT_DATE,
+     LOAN_INSTALLMENT_AMOUNT,
+     LOAN_INSTALLMENT_NUMBER,
+     LOAN_TOTAL_CHARGES_STAMPS,
+     LOAN_EFFECTIVE_APR,
+     LOAN_NET_AMOUNT,
+     LOAN_ARREAR_ACCOUNT,
+     COUNTRY,
+     LAST_INSTALLMENT_AMOUNT,
+     LOAD_DATE,
+     LOAD_COUNTRY
+from 
+  loans 
+where 
+  LOAN_NEXT_SETTLEMENT_DATE is not null
+;
+/*
+create external table misc_reporting.reflect_loan_details (
+     LOAN_BRANCH string,
+     LOAN_BSC string,
+     NEPF_ACCNT_BSC_NO string,
+     LOAN_SFX string,
+     LOAN_TYPE string,
+     LOAN_AMOUNT double, 
+     LOAN_REMAINING_BALANCE double,
+     LOAN_TENURE int,
+     LOAN_INETEREST_RATE double,
+     LOAN_NEXT_SETTLEMENT_DATE string,
+     LOAN_ACCURED_INTEREST string,
+     LOAN_CCY string,
+     LOAN_SETTLED_AMOUNT double,
+     LOAN_TOTAL_INTEREST_AMOUNT string,
+     LOAN_REMAINING_INTEREST_AMOUNT double,
+     LOAN_ELIGIBILTY_FLAG string,
+     LOAN_AGREEMENT_ID int,
+     LOAN_AGREEMENT_NUMBER string,
+     LOAN_INTEREST_BRANCH string,
+     LOAN_INTEREST_BSC string,
+     LOAN_INTEREST_SFX string,
+     LOAN_PRODUCT_CODE string,
+     LOAN_PRODUCT_DESCRIPTION string,
+     LOAN_SCHEME_ID int,
+     LOAN_SCHEME_DESCRIPTION string,
+     LOAN_FIRST_INSTALLMENT_DATE string,
+     LOAN_LAST_INSTALLMENT_DATE string,
+     LOAN_INSTALLMENT_AMOUNT double,
+     LOAN_INSTALLMENT_NUMBER int,
+     LOAN_TOTAL_CHARGES_STAMPS string,
+     LOAN_EFFECTIVE_APR string,
+     LOAN_NET_AMOUNT int,
+     LOAN_ARREAR_ACCOUNT string,
+     COUNTRY string,
+     LAST_INSTALLMENT_AMOUNT double,
+     LOAD_DATE timestamp,
+     LOAD_COUNTRY string
+)
+ stored as parquet*/ 
+
+
+
+</code></pre>
