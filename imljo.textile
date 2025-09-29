@@ -168,7 +168,7 @@ create external table misc_reporting.iml_jo (
 
 
 </code></pre>
-<code><pre>
+<pre><code>
 insert overwrite table misc_reporting.iml_jo_salaried
 with emi as (
 select 
